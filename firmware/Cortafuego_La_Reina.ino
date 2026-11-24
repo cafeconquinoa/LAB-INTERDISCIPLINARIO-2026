@@ -1,3 +1,20 @@
+/*
+  PROYECTO: CORTAFUEGO LA REINA
+
+  Placa: ESP32 Dev Module
+  Monitor Serie: 115200 baudios
+
+  SENSORES:
+  DHT22   -> GPIO 18
+  DS18B20 -> GPIO 4
+  DSM501A -> GPIO 32 y 33
+
+  COMUNICACION:
+  WiFi + MQTT + Dashboard web
+
+  Prototipo experimental de monitoreo ambiental.
+*/
+
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <DHT.h>
@@ -9,38 +26,29 @@
 // PINES DEL PROTOTIPO
 // =====================================================
 
-// DHT22 del prototipo original
+// DHT22
 #define PIN_DHT 18
 #define DHTTYPE DHT22
 
 // DS18B20
-// Amarillo DATA -> GPIO 4
-// Rojo VCC      -> 3.3V
-// Negro GND     -> GND
-// Resistencia pull-up 4.3 kOhm entre DATA y 3.3V
 #define PIN_DS18B20 4
 
-// DSM501A (ambas salidas del prototipo original)
-// VOUT1 / N2 -> GPIO 25 (con adaptación a 3.3V)
-// VOUT2 / N4 -> GPIO 26 (con adaptación a 3.3V)
-// VCC -> 5V | GND -> GND
-#define PIN_PM25 25
-#define PIN_PM10 26
+// DSM501A
+// Pin 1 -> Sin conectar
+// Pin 2 -> GPIO 32 con divisor de voltaje
+// Pin 3 -> VIN 5V
+// Pin 4 -> GPIO 33 con divisor de voltaje
+// Pin 5 -> GND
+
+#define VOUT2 32
+#define VOUT1 33
 
 // Buzzer activo
-#define PIN_BUZZER 27  // Se mueve a GPIO27 para no chocar con DSM501A VOUT2 en GPIO26
+#define PIN_BUZZER 27
 
 // =====================================================
-// WIFI CREADO POR EL ESP32
+// CONFIGURACION WIFI
 // =====================================================
-
-//const char* nombreRed = "ESP32_MONITOR";
-//const char* claveRed = "12345678";
-
-// =====================================================
-// WIFI DEL ROUTER O HOTSPOT
-// =====================================================
-//PONER EL NOMBRE Y CONTRASEÑA DE UNA RED WIFI DE 2,4GHz
 
 const char* ssid = WIFI_SSID;
 const char* password = WIFI_PASSWORD;
@@ -52,32 +60,52 @@ const char* password = WIFI_PASSWORD;
 const char* mqtt_server = "broker.hivemq.com";
 const int mqtt_port = 1883;
 
-const char* mqtt_topic = "cortafuego/grupo1/nodo1/estado";
+const char* mqtt_topic =
+  "cortafuego/grupo1/nodo1/estado";
 
 WiFiClient espClient;
 PubSubClient client(espClient);
 
+// =====================================================
+// INTERVALOS DE TIEMPO
+// =====================================================
+
+const unsigned long INTERVALO_TEMP = 2000UL;
+const unsigned long INTERVALO_MQTT = 2000UL;
+const unsigned long INTERVALO_POLVO = 30000000UL;
+const unsigned long CALENTAMIENTO = 60000UL;
+
+// Temperatura y humedad: 2 segundos
+// Publicacion MQTT: 2 segundos
+// Medicion DSM501A: 30 segundos
+// Calentamiento DSM501A: 60 segundos
+
 unsigned long ultimaPublicacion = 0;
-const unsigned long INTERVALO_MQTT = 2000;
+unsigned long ultimaMedicion = 0;
+unsigned long ultimaLecturaOK = 0;
 
+unsigned long ultimoIntentoWiFi = 0;
+unsigned long ultimoIntentoMQTT = 0;
 
-// =====================================================
-// UMBRALES
-// =====================================================
-
-// Temperatura del aire (°C)
-const float UMBRAL_ALERTA = 25.0;      // Advertencia
-const float UMBRAL_CRITICO = 30.0;     // Crítico
-
-// Humedad del aire (%): bajo estos valores sube el riesgo (regla 30-30-30)
-const float UMBRAL_HUM_ADV = 30.0;     // Advertencia
-const float UMBRAL_HUM_CRITICO = 20.0; // Crítico
+unsigned long inicioCalentamiento = 0;
+unsigned long inicioPolvo = 0;
 
 // =====================================================
-// OBJETOS
+// UMBRALES DE ALERTA EXPERIMENTALES
+// =====================================================
+
+const float UMBRAL_ALERTA = 25.0;
+const float UMBRAL_CRITICO = 30.0;
+
+const float UMBRAL_HUM_ADV = 30.0;
+const float UMBRAL_HUM_CRITICO = 20.0;
+
+// =====================================================
+// OBJETOS DE LOS SENSORES
 // =====================================================
 
 DHT dht(PIN_DHT, DHTTYPE);
+
 OneWire oneWire(PIN_DS18B20);
 DallasTemperature ds18b20(&oneWire);
 
@@ -89,32 +117,52 @@ float temperaturaAire = NAN;
 float humedadAire = NAN;
 float temperaturaSuelo = DEVICE_DISCONNECTED_C;
 
-unsigned long dsmPulse = 0;
+// Porcentaje de ocupacion LOW del DSM501A
+float dsmVout2Pct = NAN;
+float dsmVout1Pct = NAN;
+
 bool dsmValido = false;
+bool sensorPolvoListo = false;
 
-unsigned long ultimaLecturaOK = 0;
-unsigned long ultimaMedicion = 0;
+// =====================================================
+// VARIABLES DSM501A
+// =====================================================
 
-const int MAX_HIST = 30;
-float historialTemp[MAX_HIST];
-float historialHum[MAX_HIST];
-int historialCount = 0;
+volatile unsigned long tiempoLOW2 = 0;
+volatile unsigned long tiempoLOW1 = 0;
 
-// El dashboard web vive ahora en archivos HTML/CSS/JS independientes.
-// La ESP32 conserva el firmware y publica el JSON por MQTT TCP (puerto 1883).
+volatile unsigned long inicioLOW2 = 0;
+volatile unsigned long inicioLOW1 = 0;
+
+volatile bool estadoLOW2 = false;
+volatile bool estadoLOW1 = false;
+
+portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 
 // =====================================================
 // HISTORIAL
 // =====================================================
 
+const int MAX_HIST = 30;
+
+float historialTemp[MAX_HIST];
+float historialHum[MAX_HIST];
+
+int historialCount = 0;
+
 void guardarHistorial(float t, float h) {
 
   if (historialCount < MAX_HIST) {
+
     historialTemp[historialCount] = t;
     historialHum[historialCount] = h;
+
     historialCount++;
+
   } else {
+
     for (int i = 0; i < MAX_HIST - 1; i++) {
+
       historialTemp[i] = historialTemp[i + 1];
       historialHum[i] = historialHum[i + 1];
     }
@@ -125,23 +173,77 @@ void guardarHistorial(float t, float h) {
 }
 
 // =====================================================
+// INTERRUPCION DSM501A - VOUT2
+// =====================================================
+
+void IRAM_ATTR detectarPulso2() {
+
+  portENTER_CRITICAL_ISR(&mux);
+
+  unsigned long ahora = micros();
+
+  bool bajo = digitalRead(VOUT2) == LOW;
+
+  if (bajo && !estadoLOW2) {
+
+    inicioLOW2 = ahora;
+    estadoLOW2 = true;
+
+  } else if (!bajo && estadoLOW2) {
+
+    tiempoLOW2 += ahora - inicioLOW2;
+    estadoLOW2 = false;
+  }
+
+  portEXIT_CRITICAL_ISR(&mux);
+}
+
+// =====================================================
+// INTERRUPCION DSM501A - VOUT1
+// =====================================================
+
+void IRAM_ATTR detectarPulso1() {
+
+  portENTER_CRITICAL_ISR(&mux);
+
+  unsigned long ahora = micros();
+
+  bool bajo = digitalRead(VOUT1) == LOW;
+
+  if (bajo && !estadoLOW1) {
+
+    inicioLOW1 = ahora;
+    estadoLOW1 = true;
+
+  } else if (!bajo && estadoLOW1) {
+
+    tiempoLOW1 += ahora - inicioLOW1;
+    estadoLOW1 = false;
+  }
+
+  portEXIT_CRITICAL_ISR(&mux);
+}
+
+// =====================================================
 // ESTADO GENERAL
 // =====================================================
 
 String estadoActual() {
 
-  if (isnan(temperaturaAire)) {
+  if (isnan(temperaturaAire) || isnan(humedadAire)) {
+
     return "SIN_DATOS";
   }
 
-  bool humOK = !isnan(humedadAire);
+  if (temperaturaAire >= UMBRAL_CRITICO ||
+      humedadAire < UMBRAL_HUM_CRITICO) {
 
-  if (temperaturaAire >= UMBRAL_CRITICO || (humOK && humedadAire < UMBRAL_HUM_CRITICO)) {
     return "CRITICO";
   }
 
-  // Mismo nombre que en el dashboard: Normal, Advertencia, Crítico
-  if (temperaturaAire >= UMBRAL_ALERTA || (humOK && humedadAire < UMBRAL_HUM_ADV)) {
+  if (temperaturaAire >= UMBRAL_ALERTA ||
+      humedadAire < UMBRAL_HUM_ADV) {
+
     return "ADVERTENCIA";
   }
 
@@ -154,93 +256,215 @@ String estadoActual() {
 
 void actualizarBuzzer() {
 
-  String e = estadoActual();
-  if (e == "NORMAL" || e == "SIN_DATOS") {
+  String estado = estadoActual();
+
+  if (estado == "NORMAL" ||
+      estado == "SIN_DATOS") {
+
     digitalWrite(PIN_BUZZER, LOW);
+
     return;
   }
 
-  // Buzzer intermitente para que no quede sonando continuo.
+  // Sonido intermitente
+
   bool encendido = ((millis() / 300) % 2) == 0;
-  digitalWrite(PIN_BUZZER, encendido ? HIGH : LOW);
+
+  digitalWrite(
+    PIN_BUZZER,
+    encendido ? HIGH : LOW
+  );
 }
 
 // =====================================================
-// LEER SENSORES
+// LEER DHT22 Y DS18B20
 // =====================================================
 
 void leerSensores() {
 
   // DHT22
+
   float h = dht.readHumidity();
   float t = dht.readTemperature();
 
   if (!isnan(h) && !isnan(t)) {
+
     humedadAire = h;
     temperaturaAire = t;
+
     ultimaLecturaOK = millis();
+
     guardarHistorial(temperaturaAire, humedadAire);
+
+  } else {
+
+    temperaturaAire = NAN;
+    humedadAire = NAN;
   }
 
   // DS18B20
+
   ds18b20.requestTemperatures();
-  float ts = ds18b20.getTempCByIndex(0);
 
-  if (ts != DEVICE_DISCONNECTED_C) {
-    temperaturaSuelo = ts;
-  }
+  temperaturaSuelo = ds18b20.getTempCByIndex(0);
 
-  // DSM501A: comprobamos los pulsos de ambas salidas.
-  // El dashboard muestra el ancho del pulso VOUT2; no se presenta
-  // como concentracion PM calibrada.
-  unsigned long pulsoVOUT1 = pulseIn(PIN_PM25, LOW, 250000);
-  dsmPulse = pulseIn(PIN_PM10, LOW, 250000);
-  dsmValido = dsmPulse > 100;
+  // Mostrar resultados
 
-  // Resumen por Monitor Serie
-  Serial.println();
-  Serial.println("==============================");
-  Serial.println("       RESUMEN SENSORES");
-  Serial.println("==============================");
+  Serial.println("============================");
+  Serial.println("RESUMEN DE SENSORES");
 
-  Serial.print("Temperatura aire: ");
-  if (isnan(temperaturaAire)) {
-    Serial.println("SIN DATOS");
-  } else {
+  if (!isnan(temperaturaAire) &&
+      !isnan(humedadAire)) {
+
+    Serial.print("Temperatura aire: ");
     Serial.print(temperaturaAire, 1);
     Serial.println(" C");
-  }
 
-  Serial.print("Humedad aire:     ");
-  if (isnan(humedadAire)) {
-    Serial.println("SIN DATOS");
-  } else {
+    Serial.print("Humedad ambiente: ");
     Serial.print(humedadAire, 1);
     Serial.println(" %");
+
+  } else {
+
+    Serial.println("ERROR: DHT22 no responde");
   }
 
-  Serial.print("Temperatura suelo:");
-  if (temperaturaSuelo == DEVICE_DISCONNECTED_C) {
-    Serial.println(" SIN DATOS");
-  } else {
-    Serial.print(" ");
+  if (temperaturaSuelo != DEVICE_DISCONNECTED_C) {
+
+    Serial.print("Temperatura suelo: ");
     Serial.print(temperaturaSuelo, 2);
     Serial.println(" C");
-  }
 
-  Serial.print("DSM501A:          ");
-  if (dsmValido) {
-    Serial.print("SENAL (");
-    Serial.print(dsmPulse);
-    Serial.println(" us)");
   } else {
-    Serial.println("SIN LECTURA VALIDA");
+
+    Serial.println("ERROR: DS18B20 no responde");
   }
 
-  Serial.println("NPK:              PENDIENTE RS485");
-  Serial.print("Estado:           ");
+  // Ultima lectura del DSM501A
+
+  if (dsmValido) {
+
+    Serial.print("DSM501A VOUT2: ");
+    Serial.print(dsmVout2Pct, 3);
+    Serial.println(" %");
+
+    Serial.print("DSM501A VOUT1: ");
+    Serial.print(dsmVout1Pct, 3);
+    Serial.println(" %");
+
+  } else if (!sensorPolvoListo) {
+
+    Serial.println("DSM501A: Calentando...");
+
+  } else {
+
+    Serial.println("DSM501A: Esperando medicion");
+  }
+
+  Serial.print("Estado: ");
   Serial.println(estadoActual());
-  Serial.println("==============================");
+
+  Serial.println("============================");
+}
+
+// =====================================================
+// LEER DSM501A
+// =====================================================
+
+void leerPolvo() {
+
+  // Calentamiento sin detener los otros sensores
+
+  if (!sensorPolvoListo) {
+
+    if (millis() - inicioCalentamiento
+        >= CALENTAMIENTO) {
+
+      portENTER_CRITICAL(&mux);
+
+      unsigned long ahora = micros();
+
+      tiempoLOW2 = 0;
+      tiempoLOW1 = 0;
+
+      estadoLOW2 = digitalRead(VOUT2) == LOW;
+      estadoLOW1 = digitalRead(VOUT1) == LOW;
+
+      inicioLOW2 = ahora;
+      inicioLOW1 = ahora;
+      inicioPolvo = ahora;
+
+      portEXIT_CRITICAL(&mux);
+
+      sensorPolvoListo = true;
+
+      Serial.println("DSM501A listo para medir.");
+    }
+
+    return;
+  }
+
+  // Medicion cada 30 segundos
+
+  if (micros() - inicioPolvo >= INTERVALO_POLVO) {
+
+    portENTER_CRITICAL(&mux);
+
+    unsigned long ahora = micros();
+
+    unsigned long duracion = ahora - inicioPolvo;
+
+    unsigned long acumulado2 = tiempoLOW2;
+    unsigned long acumulado1 = tiempoLOW1;
+
+    // Incluir pulsos que aun no terminan
+
+    if (estadoLOW2) {
+
+      acumulado2 += ahora - inicioLOW2;
+    }
+
+    if (estadoLOW1) {
+
+      acumulado1 += ahora - inicioLOW1;
+    }
+
+    // Reiniciar ventana de medicion
+
+    tiempoLOW2 = 0;
+    tiempoLOW1 = 0;
+
+    inicioLOW2 = ahora;
+    inicioLOW1 = ahora;
+    inicioPolvo = ahora;
+
+    portEXIT_CRITICAL(&mux);
+
+    // Calcular porcentaje de ocupacion LOW
+
+    dsmVout2Pct = acumulado2 * 100.0 / duracion;
+    dsmVout1Pct = acumulado1 * 100.0 / duracion;
+
+    // Comprobar rango numerico de la medicion
+    // El 0 % tambien es una lectura valida
+
+    dsmValido =
+      dsmVout2Pct >= 0 && dsmVout2Pct <= 100 &&
+      dsmVout1Pct >= 0 && dsmVout1Pct <= 100;
+
+    Serial.println("============================");
+    Serial.println("NUEVA MEDICION DSM501A");
+
+    Serial.print("VOUT2 - GPIO 32: ");
+    Serial.print(dsmVout2Pct, 3);
+    Serial.println(" %");
+
+    Serial.print("VOUT1 - GPIO 33: ");
+    Serial.print(dsmVout1Pct, 3);
+    Serial.println(" %");
+
+    Serial.println("============================");
+  }
 }
 
 // =====================================================
@@ -250,51 +474,60 @@ void leerSensores() {
 String crearJSON() {
 
   String json;
+
   json.reserve(1900);
 
   json += "{";
 
-  // El dashboard usa lecturas=0 para considerar el nodo desconectado.
   json += "\"lecturas\":";
-  json += isnan(temperaturaAire) ? "0" : String(historialCount);
+  json += isnan(temperaturaAire)
+    ? "0" : String(historialCount);
 
   json += ",\"edadMs\":";
-  if (ultimaLecturaOK == 0) {
-    json += "999999";
-  } else {
-    json += String(millis() - ultimaLecturaOK);
-  }
+  json += ultimaLecturaOK == 0
+    ? "999999" : String(millis() - ultimaLecturaOK);
+
+  // Temperatura del aire
 
   json += ",\"temperatura\":";
-  if (isnan(temperaturaAire)) {
-    json += "null";
-  } else {
-    json += String(temperaturaAire, 1);
-  }
+  json += isnan(temperaturaAire)
+    ? "null" : String(temperaturaAire, 1);
+
+  // Humedad ambiental
 
   json += ",\"humedad\":";
-  if (isnan(humedadAire)) {
-    json += "null";
-  } else {
-    json += String(humedadAire, 1);
-  }
+  json += isnan(humedadAire)
+    ? "null" : String(humedadAire, 1);
+
+  // Temperatura del suelo
 
   json += ",\"temperaturaSuelo\":";
-  if (temperaturaSuelo == DEVICE_DISCONNECTED_C) {
-    json += "null";
-  } else {
-    json += String(temperaturaSuelo, 2);
-  }
+  json += temperaturaSuelo == DEVICE_DISCONNECTED_C
+    ? "null" : String(temperaturaSuelo, 2);
 
-  json += ",\"dsmPulse\":";
-  json += String(dsmPulse);
+  // DSM501A - ambas salidas
+
+  json += ",\"dsmVout2Pct\":";
+  json += dsmValido
+    ? String(dsmVout2Pct, 3) : "null";
+
+  json += ",\"dsmVout1Pct\":";
+  json += dsmValido
+    ? String(dsmVout1Pct, 3) : "null";
 
   json += ",\"dsmValido\":";
   json += dsmValido ? "true" : "false";
 
+  json += ",\"dsmCalentando\":";
+  json += sensorPolvoListo ? "false" : "true";
+
+  // Estado general
+
   json += ",\"estado\":\"";
   json += estadoActual();
   json += "\"";
+
+  // Umbrales
 
   json += ",\"umbralAlerta\":";
   json += String(UMBRAL_ALERTA, 1);
@@ -308,18 +541,30 @@ String crearJSON() {
   json += ",\"umbralHumCrit\":";
   json += String(UMBRAL_HUM_CRITICO, 1);
 
+  // Historial de temperatura
+
   json += ",\"historialTemp\":[";
+
   for (int i = 0; i < historialCount; i++) {
+
     if (i > 0) json += ",";
+
     json += String(historialTemp[i], 1);
   }
+
   json += "]";
 
+  // Historial de humedad
+
   json += ",\"historialHum\":[";
+
   for (int i = 0; i < historialCount; i++) {
+
     if (i > 0) json += ",";
+
     json += String(historialHum[i], 1);
   }
+
   json += "]";
 
   json += "}";
@@ -327,135 +572,192 @@ String crearJSON() {
   return json;
 }
 
-void conectarWiFi() {
+// =====================================================
+// MANTENER CONEXION WIFI Y MQTT
+// =====================================================
 
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(ssid, password);
+void mantenerConexion() {
 
-  Serial.print("Conectando a WiFi");
+  unsigned long ahora = millis();
 
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
+  // Reconectar WiFi
 
-  Serial.println();
-  Serial.println("WiFi conectado");
-  Serial.print("IP: ");
-  Serial.println(WiFi.localIP());
-}
+  if (WiFi.status() != WL_CONNECTED) {
 
-void conectarMQTT() {
+    if (ahora - ultimoIntentoWiFi >= 10000UL) {
 
-  while (!client.connected()) {
+      ultimoIntentoWiFi = ahora;
 
-    Serial.print("Conectando a MQTT...");
+      Serial.println("Reconectando WiFi...");
 
-    String id = "Cortafuego-";
-    id += String((uint32_t)ESP.getEfuseMac(), HEX);
-
-    if (client.connect(id.c_str())) {
-
-      Serial.println(" conectado");
-
-    } else {
-
-      Serial.print("Error MQTT: ");
-      Serial.println(client.state());
-
-      delay(2000);
+      WiFi.reconnect();
     }
+
+    return;
   }
+
+  // Reconectar MQTT
+
+  if (!client.connected()) {
+
+    if (ahora - ultimoIntentoMQTT >= 5000UL) {
+
+      ultimoIntentoMQTT = ahora;
+
+      String id = "Cortafuego-";
+
+      id += String(
+        (uint32_t)ESP.getEfuseMac(), HEX
+      );
+
+      Serial.print("Conectando MQTT...");
+
+      if (client.connect(id.c_str())) {
+
+        Serial.println(" conectado");
+
+        Serial.print("IP ESP32: ");
+        Serial.println(WiFi.localIP());
+
+        Serial.print("Topic MQTT: ");
+        Serial.println(mqtt_topic);
+
+      } else {
+
+        Serial.print("Error MQTT: ");
+        Serial.println(client.state());
+      }
+    }
+
+    return;
+  }
+
+  client.loop();
 }
 
 // =====================================================
-// SETUP
+// CONFIGURACION INICIAL
 // =====================================================
 
 void setup() {
 
   Serial.begin(115200);
 
+  // Inicializar sensores
+
   dht.begin();
   ds18b20.begin();
 
-  pinMode(PIN_PM25, INPUT);
-  pinMode(PIN_PM10, INPUT);
+  // Configurar DSM501A
+
+  pinMode(VOUT2, INPUT);
+  pinMode(VOUT1, INPUT);
+
+  estadoLOW2 = digitalRead(VOUT2) == LOW;
+  estadoLOW1 = digitalRead(VOUT1) == LOW;
+
+  inicioLOW2 = micros();
+  inicioLOW1 = micros();
+
+  attachInterrupt(
+    digitalPinToInterrupt(VOUT2),
+    detectarPulso2,
+    CHANGE
+  );
+
+  attachInterrupt(
+    digitalPinToInterrupt(VOUT1),
+    detectarPulso1,
+    CHANGE
+  );
+
+  inicioCalentamiento = millis();
+
+  // Configurar buzzer
 
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, LOW);
 
-  // Conexion WiFi
-conectarWiFi();
+  // Iniciar WiFi
 
-// Configuracion MQTT
-client.setServer(mqtt_server, mqtt_port);
-client.setBufferSize(2048);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
 
-Serial.println();
-Serial.println("======================================");
-Serial.println(" DASHBOARD DEL CORTAFUEGO INICIADO");
-Serial.println("DHT22: GPIO18 | DS18B20: GPIO4");
-Serial.println("DSM501A: VOUT1=GPIO25, VOUT2=GPIO26");
-Serial.println("======================================");
+  WiFi.begin(ssid, password);
 
-Serial.print("WiFi conectado: ");
-Serial.println(ssid);
+  ultimoIntentoWiFi = millis();
+  ultimoIntentoMQTT = millis() - 5000UL;
 
-Serial.print("IP ESP32: ");
-Serial.println(WiFi.localIP());
+  // Configurar MQTT
 
-Serial.print("Broker MQTT: ");
-Serial.println(mqtt_server);
+  client.setServer(mqtt_server, mqtt_port);
+  client.setBufferSize(2048);
+  client.setSocketTimeout(2);
 
-Serial.print("Topic MQTT: ");
-Serial.println(mqtt_topic);
+  Serial.println("============================");
+  Serial.println("CORTAFUEGO LA REINA");
+  Serial.println("DHT22: GPIO 18");
+  Serial.println("DS18B20: GPIO 4");
+  Serial.println("DSM501A: GPIO 32 y 33");
+  Serial.println("DSM501A calentando: 60 segundos");
+  Serial.println("Conectando WiFi...");
+  Serial.println("============================");
 
-Serial.println("Monitor Serie: 115200 baud");
-Serial.println("======================================");
-
-  // Primera lectura.
-  leerSensores();
   ultimaMedicion = millis();
 }
 
 // =====================================================
-// LOOP
+// PROGRAMA PRINCIPAL
 // =====================================================
 
 void loop() {
 
+  // Medicion de particulas
+
+  leerPolvo();
+
+  // Actualizar buzzer
+
   actualizarBuzzer();
 
-  if (WiFi.status() != WL_CONNECTED) {
-    conectarWiFi();
-  }
+  // Mantener comunicacion
 
-  if (!client.connected()) {
-    conectarMQTT();
-  }
+  mantenerConexion();
 
-  client.loop();
+  // Leer temperatura y humedad cada 2 segundos
 
-  if (millis() - ultimaMedicion >= 2000) {
+  if (millis() - ultimaMedicion >= INTERVALO_TEMP) {
 
     ultimaMedicion = millis();
 
     leerSensores();
   }
 
-  if (millis() - ultimaPublicacion >= INTERVALO_MQTT) {
+  // Publicar los datos por MQTT
+
+  if (client.connected() &&
+      WiFi.status() == WL_CONNECTED &&
+      millis() - ultimaPublicacion >= INTERVALO_MQTT) {
 
     ultimaPublicacion = millis();
 
     String mensaje = crearJSON();
 
-    client.publish(
+    bool enviado = client.publish(
       mqtt_topic,
       mensaje.c_str()
     );
 
-    Serial.println("Datos enviados por MQTT:");
-    Serial.println(mensaje);
+    if (enviado) {
+
+      Serial.println("Datos enviados por MQTT:");
+      Serial.println(mensaje);
+
+    } else {
+
+      Serial.println("ERROR al publicar MQTT");
+    }
   }
+
+  delay(1);
 }
