@@ -324,7 +324,7 @@ function iniciar(){
 
 function abiertaDe(n){
   for(var i=0;i<alertas.length;i++){
-    if(alertas[i].id===n.id&&alertas[i].estado!=="resuelta"){
+    if(alertas[i].id===n.id&&alertas[i].estado!=="resuelta"&&!alertas[i].tNorm){
       return alertas[i];
     }
   }
@@ -344,6 +344,7 @@ function abrirAlerta(n,est,txt,t,silencio){
     n:sigAlerta++,
     id:n.id,
     est:est,
+    riesgoRegistrado:est==="crit"||est==="adv",
     txt:txt,
     t:t||new Date(),
     estado:"nueva",
@@ -386,8 +387,12 @@ function cambiar(n,est,txt){
     return;
   }
 
+  // Una desconexión no equivale a una normalización ni borra el episodio.
+  if(est==="off"&&a.riesgoRegistrado){return;}
+
   mas=ORDEN[est]<ORDEN[a.est];
 
+  if(est==="crit"||est==="adv"){a.riesgoRegistrado=true;}
   a.est=est;
   a.txt=txt;
   a.tNorm=null;
@@ -415,18 +420,91 @@ function reconocer(a){
   pintar();
 }
 
+function puedeCerrarAlerta(a){
+
+  if(!a){return false;}
+
+  var n = nodo(a.id);
+
+  if(!n){return false;}
+
+  return (
+    !n.alertaIncendioActiva &&
+    n.estado === "normal" &&
+    !!a.tNorm &&
+    (!n.real || (datosRecientes(n) && Number.isFinite(n.suelo)))
+  );
+}
+
 function resolver(a){
 
-  var n;
+  if(!a || a.estado === "resuelta"){
+    return;
+  }
 
-  if(!a||a.estado!=="reconocida"){return;}
+  var ventana = $("autorizarCierre");
+  var formulario = $("formCierre");
+  var error = $("errorCierre");
 
-  n=nodo(a.id);
-  a.estado="resuelta";
+  formulario.reset();
 
-  registrar(n,"Alerta cerrada por "+OPERADORA,n.estado,null,true);
+  error.textContent = puedeCerrarAlerta(a)
+    ? ""
+    : "La alerta no puede cerrarse hasta que los niveles se normalicen.";
 
-  pintar();
+  ventana.showModal();
+
+  $("cancelarCierre").onclick = function(){
+    ventana.close();
+    formulario.reset();
+  };
+
+  formulario.onsubmit = function(e){
+
+    e.preventDefault();
+
+    var usuario = $("usuarioCierre").value.trim();
+    var clave = $("claveCierre").value;
+
+    // Credenciales de demostracion.
+    if(
+      usuario !== "Carolina Mena" ||
+      clave !== "CortafuegoDemo28"
+    ){
+
+      error.textContent =
+        "Usuario o contraseña incorrectos.";
+
+      return;
+    }
+
+    // Comprobar nuevamente el estado de los sensores.
+    if(!puedeCerrarAlerta(a)){
+
+      error.textContent =
+        "Cierre bloqueado. Las condiciones de peligro persisten.";
+
+      return;
+    }
+
+    var n = nodo(a.id);
+
+    a.estado = "resuelta";
+    a.por = usuario;
+
+    registrar(
+      n,
+      "Cierre autorizado por " + usuario,
+      n.estado,
+      new Date(),
+      true
+    );
+
+    ventana.close();
+    formulario.reset();
+
+    pintar();
+  };
 }
 
 function avisarCritico(n,a){
@@ -523,7 +601,37 @@ function aplicar(n,d){
     c.m="Conexión establecida";
   }
 
-  cambiar(n,c.e,c.m);
+  // Activar alerta critica por temperatura del DS18B20.
+if (
+  Number.isFinite(n.suelo) &&
+  n.suelo > UMBRAL_TERMICO
+) {
+  n.alertaIncendioActiva = true;
+}
+
+// Desactivar la alerta termica cuando el DS18B20 vuelve a 28 °C o menos.
+// Una advertencia ambiental no mantiene artificialmente el estado critico.
+// Los riesgos ambientales conservan su clasificacion propia.
+// Si faltan datos, no se confirma la normalizacion.
+if (
+  n.alertaIncendioActiva &&
+  Number.isFinite(n.suelo) &&
+  n.suelo <= UMBRAL_TERMICO &&
+  c.e !== "off"
+) {
+  n.alertaIncendioActiva = false;
+}
+
+// Mantener el estado critico mientras exista peligro.
+if (n.alertaIncendioActiva) {
+  c = {
+    e: "crit",
+    m: "Alerta termica: condiciones de peligro"
+  };
+}
+
+// Actualizar el estado general del nodo.
+cambiar(n,c.e,c.m);
 }
 
 /* =====================================================
@@ -644,16 +752,31 @@ function actualizarDashboard(){
       ((ahora-ultimaResp.getTime())/1000):
       Infinity;
 
-    if(segundos>LIMITE_S){
+    if(segundos > LIMITE_S){
 
-      cambiar(
-        real,
-        "off",
-        ultimaResp?
-          "Sin datos nuevos del ESP32":
-          "Esperando datos MQTT"
-      );
-    }
+  real.temp = null;
+  real.hum = null;
+  real.suelo = null;
+
+  if(real.alertaIncendioActiva){
+
+    cambiar(
+      real,
+      "crit",
+      "Alerta activa: sin datos recientes del sensor"
+    );
+
+  }else{
+
+    cambiar(
+      real,
+      "off",
+      ultimaResp ?
+        "Sin datos nuevos del ESP32" :
+        "Esperando datos MQTT"
+    );
+  }
+}
   }
 
   nodos.forEach(function(n){
@@ -1282,7 +1405,44 @@ function calzar(){
 }
 
 function pintar(){
+  // Estado general de alerta termica.
+  var nodoTermico = nodo(NODO_REAL);
 
+  var peligro = !!(
+    nodoTermico &&
+    nodoTermico.alertaIncendioActiva
+  );
+
+  // Activar o desactivar el fondo rojo.
+  document.body.classList.toggle(
+    "termica-activa",
+    peligro
+  );
+
+  // Mostrar banner de alerta termica.
+  var avisoTermico = $("alertaTermica");
+
+  if(avisoTermico){
+
+    avisoTermico.hidden = !peligro;
+
+    if(peligro){
+
+      set(
+        $("mensajeTermico"),
+
+        datosRecientes(nodoTermico) &&
+        Number.isFinite(nodoTermico.suelo)
+
+          ? "Sensor térmico: " +
+            fmt(nodoTermico.suelo,2) +
+            " °C · Alerta activa hasta normalización."
+
+          : "Alerta activa · Sin datos recientes. " +
+            "No se puede confirmar la normalización."
+      );
+    }
+  }
   var act=TOTAL-contar("off");
   var adv=contar("adv");
   var crit=contar("crit");
@@ -1315,27 +1475,22 @@ function pintar(){
 
   set($("graficos"),franja());
 
-  nb="";
+  // Contador acumulado de episodios de riesgo durante esta sesión.
+  // Incluye los normalizados y los cerrados, no las desconexiones aisladas.
+  var totalAlertas=alertas.filter(function(a){
+    return a.riesgoRegistrado;
+  }).length;
 
-  if(crit){nb+='<span class="badge b-crit">'+crit+'</span>';}
-  if(adv){nb+='<span class="badge b-warn">'+adv+'</span>';}
+  set($("navBadges"),totalAlertas>0?
+    '<span class="badge b-crit contadorAlertas">'+totalAlertas+'</span>':"");
+  $("dotB").hidden=true;
+  $("navAlertas").setAttribute("aria-label",
+    "Alertas · "+totalAlertas+" registradas");
 
-  set($("navBadges"),nb);
-
-  $("dotB").hidden=!(crit||adv);
-  $("dotB").className="dotB"+(crit?"":" w");
-  $("dotB").textContent=crit||adv;
-
-  $("navAlertas").setAttribute(
-    "aria-label",
-    "Alertas"+(crit||adv?": "+[
-      crit?crit+" posible foco":"",
-      adv?adv+" con riesgo":""
-    ].filter(Boolean).join(", "):"")
-  );
-
-  critN=alertas.filter(function(a){
-    return a.estado==="nueva"&&a.est==="crit";
+  // El banner principal representa exclusivamente el peligro actual.
+  critN=alertasFuego().filter(function(a){
+    var n=nodo(a.id);
+    return n&&n.estado==="crit";
   });
 
   if(critN.length){
@@ -1350,7 +1505,7 @@ function pintar(){
       '</span></div>'+
       '<div class="acc">'+
       '<button type="button" class="btn sec" data-acc="ver" data-id="'+s.id+'">Ver en el mapa</button>'+
-      '<button type="button" class="btn" data-acc="rec" data-a="'+critN[0].n+'">'+ic("check","i16")+'Atender</button></div>'
+      '<button type="button" class="btn" data-acc="cerrar" data-a="'+critN[0].n+'">Cerrar alerta</button></div>'
     );
 
     $("banner").hidden=false;
@@ -1415,7 +1570,9 @@ function guia(ver){
 function alertasFuego(){
 
   return alertas.filter(function(a){
-    return a.estado!=="resuelta"&&(a.est==="crit"||a.est==="adv");
+    var n=nodo(a.id);
+    return a.estado!=="resuelta"&&!a.tNorm&&n&&
+      (n.estado==="crit"||n.estado==="adv")&&a.riesgoRegistrado;
   }).sort(function(a,b){
     return ORDEN[a.est]-ORDEN[b.est]||b.t-a.t;
   });
@@ -1460,149 +1617,138 @@ function pintarListaAlertas(){
   );
 }
 
-/* ================= ESP32-CAM ================= */
+/* =====================================================
+   VISUALIZACION RGB Y TERMICA SIMULADA
+   ===================================================== */
 
-var CAM_URL="http://192.168.4.100:81/stream";
-var camRetry=null;
+// Videos almacenados dentro del proyecto.
+var VIDEO_RGB = "videos/cerro_rgb.mp4";
+var VIDEO_TERMICO = "videos/cerro_termico.mp4";
 
+// Temperatura de activacion termica.
+var UMBRAL_TERMICO = 28;
+
+// Modo de visualizacion actual.
+var modoVideoActual = null;
+
+// Desactivar definitivamente la ESP32-CAM.
 function detenerCamaraReal(){
 
-  var img=$("camLive");
+  var img = $("camLive");
 
-  if(camRetry!==null){
-    clearTimeout(camRetry);
-    camRetry=null;
-  }
-
-  img.hidden=true;
-
-  if(img.hasAttribute("src")){
-    img.removeAttribute("src");
-  }
+  img.onload = null;
+  img.onerror = null;
+  img.hidden = true;
+  img.removeAttribute("src");
 }
 
+// Actualizar el video segun el sensor DS18B20.
 function mostrarCamaraReal(){
 
-  var img=$("camLive");
+  var video = $("camVideo");
+  var etiqueta = $("camCap");
 
-  $("camFoto").hidden=true;
-  $("camRgb").hidden=true;
+  // Obtener los datos reales del Nodo 3.
+  var n = nodo(NODO_REAL);
 
-  $("cam").hidden=true;
-  $("camCap").hidden=false;
+  // Ocultar los elementos de la antigua camara.
+  detenerCamaraReal();
 
-  if(!img.hidden&&img.hasAttribute("src")){return;}
+  $("camFoto").hidden = true;
+  $("camRgb").hidden = true;
+  $("cam").hidden = true;
+  $("camSeg").hidden = true;
 
-  img.hidden=false;
+  etiqueta.hidden = false;
 
-  set($("camCap"),
-    "RGB · "+idPoste(nodo(CAM_NODO))+" · conectando…"
-  );
+  // Comprobar que la temperatura sea valida y reciente.
+  if(
+    !n ||
+    !datosRecientes(n) ||
+    !Number.isFinite(n.suelo)
+  ){
 
-  img.onload=function(){
+    video.pause();
+    video.hidden = true;
 
-    if(!img.hidden){
-      set($("camCap"),"RGB · "+idPoste(nodo(CAM_NODO))+" · en vivo");
-    }
-  };
+    etiqueta.classList.remove("termica");
 
-  img.onerror=function(){
-
-    if(img.hidden){return;}
-
-    set($("camCap"),
-      "RGB · "+idPoste(nodo(CAM_NODO))+" · sin conexión (reintentando)"
+    set(
+      etiqueta,
+      "Sensor termico · esperando datos"
     );
 
-    if(camRetry!==null){
-      clearTimeout(camRetry);
-    }
-
-    camRetry=setTimeout(function(){
-
-      camRetry=null;
-
-      if(!img.hidden){
-        img.src=CAM_URL+"?t="+Date.now();
-      }
-
-    },3000);
-  };
-
-  img.src=CAM_URL;
-}
-
-function camara(n){
-
-  var conCam=n.id===CAM_NODO;
-
-  [].forEach.call($("camSeg").children,function(b){
-    b.disabled=false;
-  });
-
-  if(conCam&&(camModo||"rgb")==="rgb"){
-
-    [].forEach.call($("camSeg").children,function(b){
-
-      var on=b.getAttribute("data-c")==="rgb";
-
-      b.className=on?"on":"";
-      b.setAttribute("aria-pressed",on?"true":"false");
-    });
-
-    mostrarCamaraReal();
     return;
   }
 
-  detenerCamaraReal();
+  // Temperatura real recibida mediante MQTT.
+  var temperatura = n.suelo;
 
-  $("cam").hidden=false;
-  $("camCap").hidden=false;
+  // Activar visualizacion termica sobre 28 grados.
+ var termica = !!n.alertaIncendioActiva;
 
-  var modo=camModo||(
-    conCam?"rgb":
-    (n.estado==="crit"||n.estado==="adv"?"ter":"rgb")
-  );
+  var nuevoModo = termica ? "termico" : "rgb";
 
-  var cal=n.estado==="crit"||n.estado==="adv";
-  var r=n.estado==="crit"?24:14;
-  var x=(n.poste*37)%80+40;
+  var nuevoVideo = termica
+    ? VIDEO_TERMICO
+    : VIDEO_RGB;
 
-  [].forEach.call($("camSeg").children,function(b){
+  // Mostrar reproductor.
+  video.hidden = false;
+  video.muted = true;
+  video.loop = true;
+  video.playsInline = true;
 
-    var on=b.getAttribute("data-c")===modo;
+  // Cambiar el archivo solamente cuando cambia el modo.
+  // Esto evita reiniciar el video con cada mensaje MQTT.
+  if(modoVideoActual !== nuevoModo){
 
-    b.className=on?"on":"";
-    b.setAttribute("aria-pressed",on?"true":"false");
-  });
+    modoVideoActual = nuevoModo;
 
-  set($("camCap"),
-    "Cámara "+(modo==="ter"?"térmica":"RGB")+" · imagen de ejemplo"
-  );
+    video.src = nuevoVideo;
+    video.load();
+  }
 
-  $("camFoto").hidden=!(modo==="ter"&&cal);
-  $("camRgb").hidden=!(modo==="rgb"&&cal);
+  // Reproducir automaticamente.
+  if(video.paused){
 
-  if(modo==="rgb"){
+    video.play().catch(function(error){
 
-    set($("cam"),
-      '<defs><linearGradient id="cs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#cfe3f5"/><stop offset="1" stop-color="#e9f1f8"/></linearGradient></defs>'+
-      '<rect width="160" height="90" fill="url(#cs)"/>'+
-      '<path d="M0 62L40 34l30 20 36-28 54 34v30H0z" fill="#8fa896"/>'+
-      '<path d="M0 74c40-14 80-10 160-2v20H0z" fill="#5f8a62"/>'+
-      (n.estado==="crit"?'<circle cx="'+x+'" cy="64" r="7" fill="#e5252c" opacity=".75"/>':"")
+      console.warn(
+        "No se pudo reproducir el video:",
+        error
+      );
+    });
+  }
+
+  // Cambiar el color del indicador.
+  etiqueta.classList.toggle("termica", termica);
+
+  // Mostrar el modo de visualizacion activo.
+  if(termica){
+
+    set(
+      etiqueta,
+      "Infrarroja · " +
+      fmt(temperatura, 1) +
+      " °C"
     );
 
   }else{
 
-    set($("cam"),
-      '<defs><linearGradient id="ct" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b1b5a"/><stop offset="1" stop-color="#5a2a7a"/></linearGradient>'+
-      '<radialGradient id="cc"><stop offset="0" stop-color="#fff3b0"/><stop offset=".4" stop-color="#ff9f1a"/><stop offset="1" stop-color="#e5252c" stop-opacity="0"/></radialGradient></defs>'+
-      '<rect width="160" height="90" fill="url(#ct)"/>'+
-      '<path d="M0 74c40-14 80-10 160-2v20H0z" fill="#7a3a8a"/>'+
-      (cal?'<circle cx="'+x+'" cy="62" r="'+r+'" fill="url(#cc)"/>':"")
+    set(
+      etiqueta,
+     "RGB · " +
+      fmt(temperatura, 1) +
+      " °C"
     );
   }
+}
+
+// Actualizar visualizacion al seleccionar un nodo.
+function camara(n){
+
+  mostrarCamaraReal();
 }
 
 function riesgoHtml(r,titulo){
@@ -1619,38 +1765,11 @@ function riesgoHtml(r,titulo){
 
 function pintarVacio(){
 
-  var vm=vientoMedio();
-
-  var vivos=nodos.filter(function(n){
-    return n.estado!=="off"&&n.temp!==null;
-  });
-
-  var tx=null,hmn=null,peor=null;
-
-  if(vivos.length){
-
-    tx=Math.max.apply(null,vivos.map(function(n){return n.temp;}));
-
-    hmn=Math.min.apply(null,vivos.map(function(n){return n.hum;}));
-  }
-
-  vivos.forEach(function(n){
-
-    var r=riesgo(n);
-
-    if(!peor||cuenta(r)>cuenta(peor)){
-      peor=r;
-    }
-  });
-
-  set($("cam"),
-    '<rect width="160" height="90" fill="#dfe7f1"/><g transform="translate(62 27) scale(1.5)" fill="none" stroke="#7b89a2" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4.5 3.5 3 3-2.5L20 17"/></g>'
-  );
-
   mostrarCamaraReal();
 
-  set($("vacioP"),
-    '<h3>Sin alertas</h3><p>Cámara RGB del nodo '+CAM_NODO+'. Toca un nodo en el mapa para ver sus datos.</p>'
+  set(
+    $("vacioP"),
+    '<h3>Sin alertas</h3>'
   );
 }
 
@@ -1681,21 +1800,15 @@ function pintarDetalle(){
     idPoste(n)+(n.estado!=="normal"?" · desde las "+hm(n.desde):"")
   );
 
-  $("dExplica").hidden=!explicar(n);
+$("dExplica").hidden = true;
 
   var al=abiertaDe(n);
 
   set($("dAcc"),
-
-    al&&al.est!=="off"?
-
-      (al.estado==="nueva"?
-
-        '<button type="button" class="btn pri" data-acc="rec" data-a="'+al.n+'">'+ic("check","i16")+'Atender alerta</button>':
-
-        '<span class="etapa">En atención por '+al.por+'</span><button type="button" class="btn" data-acc="res" data-a="'+al.n+'">Cerrar alerta</button>'
-
-      ):''
+    n.estado === "crit"
+      ? '<button type="button" class="btn llamadaEmergencia" data-acc="llamar">' +
+        '☎ Llamar al 132</button>'
+      : ""
   );
 
   set($("dEstado"),pill(n.estado));
@@ -1945,8 +2058,9 @@ function pintarAlertas(){
   });
 
   var nuevas=abiertas.filter(function(a){
-    return a.estado==="nueva";
+    return !a.tNorm&&a.estado==="nueva";
   }).length;
+  var pendientes=abiertas.filter(function(a){return !!a.tNorm;}).length;
 
   set($("aResumen"),
 
@@ -1954,7 +2068,8 @@ function pintarAlertas(){
 
       abiertas.length+
       (abiertas.length===1?" alerta abierta":" alertas abiertas")+
-      (nuevas?" · "+nuevas+" sin atender":" · todas en atención"):
+      (nuevas?" · "+nuevas+" sin atender":"")+
+      (pendientes?" · "+pendientes+" normalizadas, pendientes de cierre":""):
 
       "Sin alertas."
   );
@@ -1978,16 +2093,14 @@ function pintarAlertas(){
           '<span class="det">'+marca("normal",16)+'Volvió a Normal a las '+hm(a.tNorm)+'</span>':
           '')+
 
-        '<span class="etapa'+(a.estado==="nueva"?" nueva":"")+'">'+
-        (a.estado==="nueva"?"Sin atender":"En atención · "+a.por)+
+        '<span class="etapa'+(!a.tNorm&&a.estado==="nueva"?" nueva":"")+'">'+
+        (a.tNorm?"Normalizada · pendiente de cierre":
+          a.estado==="nueva"?"Sin atender":"En atención · "+a.por)+
         '</span></div>'+
 
         '<footer class="postA">'+
 
-        (a.estado==="nueva"?
-          '<button type="button" class="pri" data-acc="rec" data-a="'+a.n+'">'+ic("check")+'Atender</button>':
-          '<button type="button" class="pri" data-acc="res" data-a="'+a.n+'">'+ic("check")+'Cerrar alerta</button>'
-        )+
+        '<button type="button" class="pri" data-acc="cerrar" data-a="'+a.n+'">'+ic("check")+'Cerrar alerta</button>'+
 
         '<button type="button" data-acc="ver" data-id="'+a.id+'">'+ic("eye")+'Ver en el mapa</button></footer></article>';
 
@@ -2241,7 +2354,8 @@ function tick(){
     sonido&&
     Date.now()-ultimoPitido>15000&&
     alertas.some(function(a){
-      return a.estado==="nueva"&&a.est==="crit";
+      var n=nodo(a.id);
+      return a.estado!=="resuelta"&&!a.tNorm&&n&&n.estado==="crit";
     })
   ){
     pitar();
@@ -2321,6 +2435,48 @@ function elegir(id){
   }
 }
 
+function abrirMapaGrande(id){
+
+  ir("monitoreo");
+  elegir(id);
+
+  var mapa = $("mapCard");
+  var volver = $("volverMapa");
+
+  if(!volver){
+
+    volver = document.createElement("button");
+
+    volver.id = "volverMapa";
+    volver.className = "btn";
+    volver.textContent = "← Volver al inicio";
+    volver.hidden = true;
+
+    mapa.querySelector(".cardHead").appendChild(volver);
+
+    volver.onclick = function(){
+
+      if(document.fullscreenElement){
+        document.exitFullscreen();
+      }
+    };
+
+    document.addEventListener("fullscreenchange", function(){
+
+      volver.hidden = document.fullscreenElement !== mapa;
+
+      requestAnimationFrame(function(){
+        encuadrar(true);
+      });
+
+    });
+  }
+
+  mapa.requestFullscreen().catch(function(error){
+    console.error("No se pudo ampliar el mapa:", error);
+  });
+}
+
 function verNodo(id){
 
   if(angosto()&&vista!=="monitoreo"){
@@ -2330,6 +2486,65 @@ function verNodo(id){
   elegir(id);
 }
 
+/* =========================================
+   SIMULACION DE LLAMADA DE EMERGENCIA
+   ========================================= */
+
+var intervaloLlamada = null;
+var conexionLlamada = null;
+
+function simularLlamada(){
+
+  var modal = $("llamadaModal");
+  var estado = $("estadoLlamada");
+  var tiempo = $("tiempoLlamada");
+
+  var segundos = 0;
+
+  clearInterval(intervaloLlamada);
+  clearTimeout(conexionLlamada);
+
+  estado.textContent = "Llamando...";
+  tiempo.textContent = "00:00";
+  tiempo.hidden = true;
+
+  modal.showModal();
+
+  // Simular conexion despues de 3 segundos.
+  conexionLlamada = setTimeout(function(){
+
+    estado.textContent = "En llamada";
+    tiempo.hidden = false;
+
+    intervaloLlamada = setInterval(function(){
+
+      segundos++;
+
+      var minutos = Math.floor(segundos / 60);
+      var restantes = segundos % 60;
+
+      tiempo.textContent =
+        p2(minutos) + ":" + p2(restantes);
+
+    }, 1000);
+
+  }, 3000);
+
+  // Finalizar llamada.
+  $("colgarLlamada").onclick = function(){
+
+    modal.close();
+
+  };
+
+  // Detener el contador al cerrar la ventana.
+  modal.onclose = function(){
+
+    clearInterval(intervaloLlamada);
+    clearTimeout(conexionLlamada);
+
+  };
+}
 function accion(e){
 
   var b=e.target.closest("[data-acc]"),a,k,sig;
@@ -2337,16 +2552,27 @@ function accion(e){
   if(!b){return;}
 
   k=b.getAttribute("data-acc");
+  if(k === "llamar"){
+
+  simularLlamada();
+  return;
+
+}
 
   if(k==="ver"){
 
-    verNodo(b.getAttribute("data-id"));
-    return;
-  }
+  abrirMapaGrande(b.getAttribute("data-id"));
+  return;
+}
 
   a=alertaNum(Number(b.getAttribute("data-a")));
 
   if(!a){return;}
+  if(k==="cerrar" || k==="rec" || k==="res"){
+
+  resolver(a);
+  return;
+}
 
   if(k==="rec"){
 
@@ -2364,6 +2590,48 @@ function accion(e){
 
 function eventosUI(){
 
+    // Ampliar visualizacion de la camara.
+  var videoCamara = $("camVideo");
+  var pantallaCamara = videoCamara.closest(".cover");
+  var botonCamara = $("ampliarCamara");
+
+  videoCamara.disablePictureInPicture = true;
+
+  function ampliarCamara(){
+
+    if(document.fullscreenElement === pantallaCamara){
+
+      document.exitFullscreen();
+
+    }else{
+
+      pantallaCamara.requestFullscreen().catch(function(error){
+        console.error("No se pudo ampliar la cámara:", error);
+      });
+
+    }
+  }
+
+  // Ampliar al presionar el video o el boton.
+  videoCamara.addEventListener("click", ampliarCamara);
+  botonCamara.addEventListener("click", ampliarCamara);
+
+  // Actualizar el boton segun el estado de la pantalla.
+  document.addEventListener("fullscreenchange", function(){
+
+    var ampliada =
+      document.fullscreenElement === pantallaCamara;
+
+    $("textoAmpliarCamara").textContent = ampliada
+      ? "Volver al inicio"
+      : "Ampliar";
+
+    botonCamara.setAttribute(
+      "aria-label",
+      ampliada ? "Volver al inicio" : "Ampliar cámara"
+    );
+
+  });
   [].forEach.call(document.querySelectorAll(".nav button"),function(b){
 
     var t=b.querySelector(".lbl").textContent;

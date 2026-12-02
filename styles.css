@@ -653,3 +653,338 @@ html.apretado .histB{display:none}
   .zoom button,.x{width:44px;height:44px}
   .btn,.seg button,.nCtl select,.segMini button{min-height:44px}
 }
+
+/* =========================================
+   VISUALIZACION RGB Y TERMICA SIMULADA
+   ========================================= */
+
+.cover #camVideo {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #131927;
+  border-radius: inherit;
+}
+
+/* Mantener oculto el video cuando corresponda */
+.cover #camVideo[hidden] {
+  display: none !important;
+}
+
+/* Mantener el indicador sobre el video */
+.cover #camCap {
+  z-index: 3;
+  max-width: calc(100% - 20px);
+}
+
+/* Indicador de visualizacion termica activada */
+.cover #camCap.termica {
+  background: #A9302D;
+  color: white;
+}
+/* =========================================
+   ESTADO DE ALERTA TERMICA
+   ========================================= */
+
+.alertaTermica {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: #A9302D;
+  color: white;
+  padding: 16px;
+  border-radius: 12px;
+  margin-bottom: 12px;
+}
+
+.alertaTermica[hidden] {
+  display: none !important;
+}
+
+.alertaTermica .ic {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+}
+
+.alertaTermica b {
+  display: block;
+  font-size: 17px;
+}
+
+.alertaTermica span {
+  display: block;
+  font-size: 13px;
+  margin-top: 4px;
+}
+
+/* Fondo del dashboard durante la alerta */
+
+body.termica-activa {
+  background: #FBE9E8;
+}
+
+/* Contorno rojo del video */
+
+body.termica-activa .cover {
+  box-shadow: inset 0 0 0 4px #A9302D;
+}
+
+body.termica-activa #camVideo {
+  box-sizing: border-box;
+  border: 4px solid #A9302D;
+}
+
+/* Indicador de temperatura en rojo */
+
+body.termica-activa #dSueloV {
+  background: #FBE9E8;
+  border: 2px solid #A9302D;
+  color: #A9302D;
+}
+
+body.termica-activa #dSuelo2 {
+  color: #A9302D;
+  font-weight: 700;
+}
+
+/* Etiqueta de la camara */
+
+body.termica-activa #camCap {
+  background: #A9302D;
+  color: white;
+}
+
+/* Bloquear el cierre durante una alerta termica */
+
+body.termica-activa button[data-acc="res"] {
+  opacity: 0.45;
+  pointer-events: none;
+  cursor: not-allowed;
+  filter: grayscale(1);
+}
+
+/* MAPA AMPLIADO */
+
+#mapCard:fullscreen {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 20px;
+  border-radius: 0;
+  background: #ffffff;
+}
+
+#mapCard:fullscreen #map {
+  flex: 1;
+  width: 100%;
+  height: auto !important;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+
+#volverMapa {
+  margin-left: auto;
+}
+
+#volverMapa[hidden] {
+  display: none !important;
+}
+
+/* BOTON DE LLAMADA DE EMERGENCIA */
+
+.btn.llamadaEmergencia {
+  width: 100%;
+  background: #A9302D;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  padding: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn.llamadaEmergencia:hover {
+  background: #892522;
+}
+
+/* =========================================
+   PANTALLA DE LLAMADA DE EMERGENCIA
+   ========================================= */
+
+#llamadaModal {
+  width: 340px;
+  max-width: 90vw;
+  padding: 0;
+  border: none;
+  border-radius: 24px;
+  background: #151c25;
+  color: white;
+  box-shadow: 0 20px 60px #0005;
+}
+
+#llamadaModal::backdrop {
+  background: rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(5px);
+}
+
+.llamadaPantalla {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 32px 24px;
+}
+
+.llamadaIcono {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 90px;
+  height: 90px;
+  border-radius: 50%;
+  background: #303946;
+  margin-top: 20px;
+}
+
+.llamadaIcono .ic {
+  width: 44px;
+  height: 44px;
+  color: white;
+}
+
+.llamadaPantalla h2 {
+  font-size: 28px;
+  color: white;
+  margin: 0;
+}
+
+.llamadaPantalla h3 {
+  font-size: 23px;
+  color: white;
+  margin: 0;
+}
+
+.llamadaPantalla small {
+  color: #aab4c2;
+  font-size: 12px;
+}
+
+#estadoLlamada {
+  color: #aab4c2;
+  font-size: 15px;
+}
+
+#tiempoLlamada {
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+  color: white;
+}
+
+#colgarLlamada {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  background: #dc3939;
+  color: white;
+  border: none;
+  font-size: 30px;
+  cursor: pointer;
+  margin-top: 24px;
+}
+
+#colgarLlamada:hover {
+  background: #b72929;
+}
+
+/* =========================================
+   CAMARA EN PANTALLA COMPLETA
+   ========================================= */
+
+#camVideo {
+  cursor: zoom-in;
+}
+
+#ampliarCamara {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: rgba(19, 25, 39, 0.85);
+  color: white;
+  border: 1px solid #ffffff40;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+#ampliarCamara .ic {
+  width: 18px;
+  height: 18px;
+}
+
+#ampliarCamara:hover {
+  background: #131927;
+}
+
+/* Vista ampliada */
+
+.cover:fullscreen {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  aspect-ratio: auto;
+  background: #000;
+  border-radius: 0;
+}
+
+.cover:fullscreen #camVideo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  cursor: zoom-out;
+}
+
+.cover:fullscreen #ampliarCamara {
+  top: 24px;
+  right: 24px;
+  padding: 14px 20px;
+  font-size: 15px;
+}
+
+.cover:fullscreen #camCap {
+  top: 24px;
+  left: 24px;
+  font-size: 16px;
+}
+
+/* CONTADOR DE ALERTAS REGISTRADAS */
+
+.contadorAlertas {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  background: #A9302D;
+  color: #ffffff;
+  border-radius: 50px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+#navBadges {
+  margin-left: auto;
+}
