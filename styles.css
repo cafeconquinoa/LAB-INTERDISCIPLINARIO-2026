@@ -988,3 +988,56 @@ body.termica-activa button[data-acc="res"] {
 #navBadges {
   margin-left: auto;
 }
+
+/* =========================================
+   SENSOR DE PARTICULAS EN EL RESUMEN
+   ========================================= */
+
+.franja {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.luz.particulasResumen {
+  background: #E8EDF3;
+  color: #344054;
+}
+
+.particulasResumen > div {
+  width: 100%;
+  min-width: 0;
+}
+
+.valoresParticulas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 4px;
+}
+
+.valorParticula {
+  display: flex;
+  flex-direction: column;
+}
+
+.valorParticula span {
+  font-size: 10px;
+  color: #667085;
+}
+
+.valorParticula b {
+  font-size: 20px;
+  line-height: 25px;
+  font-weight: 600;
+}
+
+.valorParticula b small {
+  font-size: 12px;
+}
+
+@media (max-width: 1099px) {
+
+  .franja {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+}

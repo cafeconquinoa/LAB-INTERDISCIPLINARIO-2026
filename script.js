@@ -1157,33 +1157,118 @@ var camModo=null,filtro="";
 
 function franja(){
 
-  var v=nodos.filter(function(n){
-    return n.estado!=="off"&&n.temp!==null;
+  var v = nodos.filter(function(n){
+    return n.estado !== "off" && n.temp !== null;
   });
 
-  var tx=null,hmn=null,vm=vientoMedio();
+  var tx = null;
+  var hmn = null;
+  var vm = vientoMedio();
 
   if(v.length){
 
-    tx=Math.max.apply(null,v.map(function(n){return n.temp;}));
-    hmn=Math.min.apply(null,v.map(function(n){return n.hum;}));
+    tx = Math.max.apply(null, v.map(function(n){
+      return n.temp;
+    }));
+
+    hmn = Math.min.apply(null, v.map(function(n){
+      return n.hum;
+    }));
+
   }
 
-  var et=tx===null?"off":tx>=U.tCrit?"crit":tx>=U.tAdv?"adv":"normal";
+  // Estados de temperatura, humedad y viento.
+  var et = tx === null ? "off" :
+    tx >= U.tCrit ? "crit" :
+    tx >= U.tAdv ? "adv" : "normal";
 
-  var eh=hmn===null?"off":hmn<U.hCrit?"crit":hmn<U.hAdv?"adv":"normal";
+  var eh = hmn === null ? "off" :
+    hmn < U.hCrit ? "crit" :
+    hmn < U.hAdv ? "adv" : "normal";
 
-  var ev=vm.v>30?"adv":"normal";
+  var ev = vm.v > 30 ? "adv" : "normal";
 
-  function luz(e,lab,val,u){
+  function luz(e, lab, val, u){
 
-    return '<div class="luz t-'+EST[e].c+'" role="img" aria-label="'+lab+' '+val+' '+u+', '+EST[e].t+'"><div><span>'+lab+'</span><b>'+val+'<small>'+u+'</small></b></div><i class="punto" aria-hidden="true"></i></div>';
+    return '<div class="luz t-'+EST[e].c+'">'+
+      '<div>'+
+        '<span>'+lab+'</span>'+
+        '<b>'+val+'<small>'+u+'</small></b>'+
+      '</div>'+
+      '<i class="punto" aria-hidden="true"></i>'+
+      '</div>';
   }
+
+  // =========================================
+  // SENSOR DE PARTICULAS DSM501A
+  // =========================================
+
+  var real = nodo(NODO_REAL);
+
+  var contenidoParticulas = "";
+
+  if(!real || !datosRecientes(real)){
+
+    contenidoParticulas =
+      '<b>--</b>'+
+      '<span>Sin conexión</span>';
+
+  }else if(real.dsmCalentando){
+
+    contenidoParticulas =
+      '<b>--</b>'+
+      '<span>Calentando sensor...</span>';
+
+  }else if(
+    !real.dsmValido ||
+    !Number.isFinite(real.dsmVout1Pct) ||
+    !Number.isFinite(real.dsmVout2Pct)
+  ){
+
+    contenidoParticulas =
+      '<b>--</b>'+
+      '<span>Esperando medición</span>';
+
+  }else{
+
+    contenidoParticulas =
+
+      '<div class="valorParticula">'+
+        '<span>VOUT1</span>'+
+        '<b>'+fmt(real.dsmVout1Pct,3)+
+        '<small>%</small></b>'+
+      '</div>'+
+
+      '<div class="valorParticula">'+
+        '<span>VOUT2</span>'+
+        '<b>'+fmt(real.dsmVout2Pct,3)+
+        '<small>%</small></b>'+
+      '</div>';
+  }
+
+  var tarjetaParticulas =
+
+    '<div class="luz particulasResumen">'+
+      '<div>'+
+        '<span>Partículas · DSM501A</span>'+
+        '<div class="valoresParticulas">'+
+          contenidoParticulas+
+        '</div>'+
+      '</div>'+
+    '</div>';
+
+  // Mostrar las cuatro tarjetas del resumen.
 
   return '<div class="franja">'+
+
     luz(et,"Temperatura",fmt(tx,0),"°C")+
+
     luz(eh,"Humedad",fmt(hmn,0),"%")+
+
     luz(ev,"Viento (sim.)",fmt(vm.v,0),"km/h")+
+
+    tarjetaParticulas+
+
     '</div>';
 }
 
